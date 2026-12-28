@@ -71,10 +71,27 @@
 <script>
 const SERVIDOR = "https://ntfy.sh";
 const $ = id => document.getElementById(id);
-const guardar = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
-const ler = (k, padrao) => { try { const v = localStorage.getItem(k); return v === null ? padrao : v; } catch (e) { return padrao; } };
+// guarda em dois lugares (armazenamento + cookie de 10 anos), pra não pedir o código de novo
+const guardar = (k, v) => {
+  try { localStorage.setItem(k, v); } catch (e) {}
+  try { document.cookie = `mag_${k}=${encodeURIComponent(v)}; max-age=315360000; path=/; SameSite=Strict; Secure`; } catch (e) {}
+};
+const lerCookie = k => { const m = document.cookie.match(new RegExp("(?:^|; )mag_" + k + "=([^;]*)")); return m ? decodeURIComponent(m[1]) : null; };
+const ler = (k, padrao) => {
+  let v = null; try { v = localStorage.getItem(k); } catch (e) {}
+  if (v === null) { v = lerCookie(k); if (v !== null) { try { localStorage.setItem(k, v); } catch (e) {} } }
+  return v === null ? padrao : v;
+};
+const limparCodigo = c => (c || "").replace(/[\s\u200B-\u200D\uFEFF]/g, "")
+  .replace(/^https?:\/\/ntfy\.sh\//, "").replace(/-(pc|resp)(\/.*)?$/, "");
+try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
 
-let canal = ler("canal", "").trim();
+// login por link: abrir o app com #código no final já deixa logado (o # não vai pra internet)
+if (location.hash.length > 5 && /^#?magnatinha-/.test(location.hash)) {
+  guardar("canal", limparCodigo(location.hash.slice(1)));
+  history.replaceState(null, "", location.pathname + location.search);
+}
+let canal = limparCodigo(ler("canal", ""));
 let vozLigada = ler("voz", "1") === "1";
 let fonte = null, vistos = new Set();
 let estadoRobo = "parado", nivel = 0;
@@ -134,14 +151,16 @@ function adicionar(texto, quem) {
 function setEstado(txt) { $("estado").textContent = txt; }
 
 function falar(texto) {
-  if (!vozLigada || !("speechSynthesis" in window)) { estadoRobo = "parado"; return; }
+  clearTimeout(esperaResposta);
+  if (!vozLigada || !("speechSynthesis" in window)) { estadoRobo = "parado"; retomar(); return; }
+  pausarOuvir(); falandoAgora = true;
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(texto);
   u.lang = "pt-BR"; u.rate = 1.05;
   const v = speechSynthesis.getVoices().find(v => v.lang && v.lang.startsWith("pt-BR"));
   if (v) u.voice = v;
   u.onstart = () => estadoRobo = "falando";
-  u.onend = u.onerror = () => estadoRobo = "parado";
+  u.onend = u.onerror = () => { estadoRobo = "parado"; falandoAgora = false; retomar(); };
   speechSynthesis.speak(u);
 }
 
@@ -174,33 +193,76 @@ async function enviar(texto) {
   if (!canal) { $("config").style.display = "flex"; return; }
   adicionar(texto, "eu"); $("texto").value = ""; $("confirma").style.display = "none";
   estadoRobo = "pensando";
-  try {
-    await fetch(`${SERVIDOR}/${canal}-pc`, { method: "POST", body: texto });
-    setTimeout(() => { if (estadoRobo === "pensando") estadoRobo = "parado"; }, 20000);
-  } catch (e) { estadoRobo = "parado"; adicionar("Não consegui mandar. Tá com internet?", "sis"); }
+  let ok = false, erro = "";
+  for (let tentativa = 0; tentativa < 3 && !ok; tentativa++) {
+    if (tentativa) await new Promise(r => setTimeout(r, 800 * tentativa));
+    try {
+      const r = await fetch(`${SERVIDOR}/${canal}-pc`, { method: "POST", body: texto, cache: "no-store" });
+      if (r.ok) ok = true;
+      else erro = r.status === 429 ? "a ponte tá recebendo coisa demais, espera 1 minuto" : `a ponte respondeu erro ${r.status}`;
+    } catch (e) {
+      erro = e && e.message ? e.message : "sem resposta";
+      try {   // plano B: manda sem esperar a resposta da ponte
+        await fetch(`${SERVIDOR}/${canal}-pc`, { method: "POST", body: texto, mode: "no-cors", cache: "no-store" });
+        ok = true;
+      } catch (e2) {}
+    }
+  }
+  if (ok) {
+    clearTimeout(esperaResposta);
+    esperaResposta = setTimeout(() => { if (estadoRobo === "pensando") estadoRobo = "parado"; retomar(); }, 20000);
+  } else {
+    estadoRobo = "parado";
+    adicionar(`Não consegui mandar (${erro}). Testa abrir ntfy.sh no Safari: se não abrir, é a rede/VPN bloqueando.`, "sis");
+    retomar();
+  }
 }
+let esperaResposta = null;
 
-// ---------------- microfone (segura pra falar)
+// ---------------- microfone: um toque liga a conversa, outro toque desliga
 const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, ouvido = "";
-function comecarOuvir() {
-  if (!Rec) { $("texto").focus(); adicionar("Toca no campo e usa o microfone do teclado pra ditar.", "sis"); return; }
-  speechSynthesis && speechSynthesis.cancel();
-  rec = new Rec(); rec.lang = "pt-BR"; rec.interimResults = true; rec.continuous = true; ouvido = "";
-  rec.onresult = e => { ouvido = Array.from(e.results).map(r => r[0].transcript).join(" "); $("texto").value = ouvido; };
-  rec.onerror = () => {};
-  rec.onend = () => { $("falar").classList.remove("ouvindo"); if (estadoRobo === "ouvindo") estadoRobo = "parado"; };
-  try { rec.start(); $("falar").classList.add("ouvindo"); estadoRobo = "ouvindo"; } catch (e) {}
+let rec = null, ouvido = "", conversando = false, falandoAgora = false, fimFrase = null;
+function ligarConversa() {
+  if (!Rec) { $("texto").focus(); adicionar("Esse navegador não tem reconhecimento de voz. Usa o microfone do teclado.", "sis"); return; }
+  conversando = true; $("falar").classList.add("ouvindo"); setEstado("te ouvindo... toca de novo pra parar");
+  ouvir();
 }
-function pararOuvir() {
+function desligarConversa() {
+  conversando = false; clearTimeout(fimFrase); pausarOuvir();
+  $("falar").classList.remove("ouvindo"); if (estadoRobo === "ouvindo") estadoRobo = "parado";
+  setEstado(fonte ? "conectado no PC" : "desconectado");
+}
+function ouvir() {
+  if (!conversando || falandoAgora || rec || estadoRobo === "pensando") return;
+  const r = new Rec(); rec = r; ouvido = "";
+  r.lang = "pt-BR"; r.interimResults = true; r.continuous = true;
+  r.onresult = e => {
+    ouvido = Array.from(e.results).map(x => x[0].transcript).join(" ").trim();
+    $("texto").value = ouvido;
+    clearTimeout(fimFrase);
+    fimFrase = setTimeout(fecharFrase, 1400);      // 1,4 s calado = terminou a frase, manda sozinho
+  };
+  r.onerror = ev => {
+    if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+      desligarConversa(); adicionar("Libera o microfone pro app nos Ajustes do iPhone (Safari > Microfone).", "sis");
+    }
+  };
+  r.onend = () => { if (rec === r) { rec = null; setTimeout(ouvir, 250); } };   // o iPhone desliga sozinho: religa
+  try { r.start(); estadoRobo = "ouvindo"; } catch (e) { rec = null; }
+}
+function pausarOuvir() {
   if (!rec) return;
-  const r = rec; rec = null;
-  setTimeout(() => { try { r.stop(); } catch (e) {} enviar(ouvido || $("texto").value); }, 350);
+  const r = rec; rec = null; r.onend = null;
+  try { r.abort(); } catch (e) {}
 }
-$("falar").addEventListener("touchstart", e => { e.preventDefault(); destravarVoz(); comecarOuvir(); }, { passive: false });
-$("falar").addEventListener("touchend", e => { e.preventDefault(); pararOuvir(); });
-$("falar").addEventListener("mousedown", () => { destravarVoz(); comecarOuvir(); });
-$("falar").addEventListener("mouseup", pararOuvir);
+function fecharFrase() {
+  const t = (ouvido || "").trim(); ouvido = "";
+  if (!t) return;
+  pausarOuvir();
+  enviar(t);
+}
+function retomar() { if (conversando) setTimeout(ouvir, 400); }
+$("falar").addEventListener("click", () => { destravarVoz(); conversando ? desligarConversa() : ligarConversa(); });
 
 // o iPhone só deixa falar em voz alta depois de um toque na tela
 let vozDestravada = false;
@@ -218,7 +280,7 @@ $("nao").onclick = () => enviar("não");
 // ---------------- configurações
 $("abrirConfig").onclick = () => { $("canal").value = canal; $("vozLigada").checked = vozLigada; $("config").style.display = "flex"; };
 $("salvar").onclick = () => {
-  canal = $("canal").value.trim().replace(/^https?:\/\/ntfy\.sh\//, "").replace(/-(pc|resp)(\/.*)?$/, "");
+  canal = limparCodigo($("canal").value);
   vozLigada = $("vozLigada").checked;
   guardar("canal", canal); guardar("voz", vozLigada ? "1" : "0");
   $("config").style.display = "none"; destravarVoz(); conectar();

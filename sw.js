@@ -1,5 +1,5 @@
 // Guarda a "casca" do app pra abrir rápido. As mensagens sempre vão direto pela internet.
-const CACHE = "magnatinha-v1";
+const CACHE = "magnatinha-v2";
 const ARQUIVOS = ["./", "index.html", "manifest.json", "icone-180.png", "icone-192.png", "icone-512.png"];
 self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(ARQUIVOS))));
 self.addEventListener("activate", e => e.waitUntil(
