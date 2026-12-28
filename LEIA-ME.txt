@@ -1,0 +1,20 @@
+APP DO MAGNATINHA PRO IPHONE
+============================
+Esta pasta é o app. Ela precisa ficar num endereço https pra o iPhone instalar.
+Jeito grátis: GitHub Pages.
+
+1) Crie uma conta grátis em github.com (se ainda não tiver).
+2) Clique em "New repository", nome: magnatinha-app, deixe Public, clique "Create repository".
+3) Clique em "uploading an existing file" e arraste TODOS os arquivos desta pasta
+   (index.html, manifest.json, sw.js e os 3 icone-*.png). Clique "Commit changes".
+4) No repositório: Settings > Pages > Branch: main > Save.
+5) Espere 1 minuto. O endereço fica: https://SEU-USUARIO.github.io/magnatinha-app/
+
+No iPhone:
+6) Abra esse endereço no SAFARI.
+7) Toque em Compartilhar (quadradinho com seta) > "Adicionar à Tela de Início".
+8) Abra o app pela tela de início, toque na engrenagem e cole o código secreto da ponte
+   (o que começa com magnatinha-, sem o -pc e sem o -resp). Salvar.
+
+Pode deixar o repositório público: o código secreto NÃO fica na página, só no seu celular.
+O PC precisa estar ligado com o Magnatinha aberto.

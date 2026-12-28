@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Magnatinha</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Magnatinha">
+<meta name="theme-color" content="#000814">
+<link rel="apple-touch-icon" href="icone-180.png">
+<link rel="manifest" href="manifest.json">
+<style>
+  :root{--fundo:#000814;--azul:#1e90ff;--azul2:#7cc4ff;--card:#0b2a4d;--texto:#e8f2ff;--sub:#9fd0ff}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:var(--fundo);color:var(--texto);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom)}
+  header{display:flex;align-items:center;justify-content:space-between;padding:10px 0}
+  header h1{font-size:18px;margin:0;letter-spacing:.5px}
+  #estado{font-size:12px;color:var(--sub)}
+  .icone{background:none;border:0;color:var(--sub);font-size:22px;padding:6px}
+  #robo{display:block;margin:4px auto 0;width:min(52vw,220px);height:min(52vw,220px)}
+  #chat{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:10px 0}
+  .msg{max-width:85%;padding:10px 13px;border-radius:16px;line-height:1.35;font-size:15px;white-space:pre-wrap}
+  .eu{align-self:flex-end;background:var(--card)}
+  .ele{align-self:flex-start;background:#00101f;border:1px solid var(--azul)}
+  .sis{align-self:center;color:var(--sub);font-size:12px}
+  #confirma{display:none;gap:10px;justify-content:center;padding:6px 0}
+  #confirma button{flex:1;max-width:160px;padding:12px;border-radius:14px;border:0;font-size:16px;font-weight:600}
+  #sim{background:#1e90ff;color:#fff}#nao{background:#2a3a55;color:#fff}
+  #barra{display:flex;gap:8px;align-items:center;padding:8px 0 12px}
+  #texto{flex:1;min-width:0;padding:13px 14px;border-radius:22px;border:1px solid #1c3a63;
+    background:#00101f;color:var(--texto);font-size:16px;outline:none}
+  #falar,#enviar{border:0;border-radius:50%;width:52px;height:52px;flex:none;font-size:22px;color:#fff;background:var(--azul)}
+  #falar.ouvindo{background:#e0245e;animation:pulsa 1s infinite}
+  @keyframes pulsa{50%{transform:scale(1.08)}}
+  #config{position:fixed;inset:0;background:rgba(0,8,20,.96);display:none;flex-direction:column;gap:14px;
+    padding:calc(env(safe-area-inset-top) + 24px) 20px 20px}
+  #config input{padding:13px;border-radius:12px;border:1px solid #1c3a63;background:#00101f;color:var(--texto);font-size:15px}
+  #config button{padding:13px;border-radius:12px;border:0;background:var(--azul);color:#fff;font-size:16px;font-weight:600}
+  #config p{margin:0;color:var(--sub);font-size:13px;line-height:1.45}
+  label{font-size:14px}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Magnatinha</h1><div id="estado">desconectado</div></div>
+  <button class="icone" id="abrirConfig" aria-label="Configurações">⚙️</button>
+</header>
+<canvas id="robo" width="440" height="440"></canvas>
+<div id="chat"></div>
+<div id="confirma"><button id="sim">Sim</button><button id="nao">Não</button></div>
+<div id="barra">
+  <input id="texto" placeholder="Fala com o Magnatinha..." enterkeyhint="send" autocomplete="off">
+  <button id="enviar" aria-label="Enviar">➤</button>
+  <button id="falar" aria-label="Falar">🎤</button>
+</div>
+
+<div id="config">
+  <h2 style="margin:0">Configurar</h2>
+  <p>Cola o código secreto da ponte (aquele que começa com <b>magnatinha-</b>, sem o "-pc" e sem o "-resp").
+     Ele fica guardado só neste celular. Não mostra pra ninguém: ele funciona como senha.</p>
+  <input id="canal" placeholder="magnatinha-..." autocapitalize="off" autocorrect="off" spellcheck="false">
+  <label><input type="checkbox" id="vozLigada" checked> Falar as respostas em voz alta</label>
+  <button id="salvar">Salvar</button>
+  <p>Lembra: o PC precisa estar ligado e com o Magnatinha aberto.</p>
+</div>
+
+<script>
+const SERVIDOR = "https://ntfy.sh";
+const $ = id => document.getElementById(id);
+const guardar = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+const ler = (k, padrao) => { try { const v = localStorage.getItem(k); return v === null ? padrao : v; } catch (e) { return padrao; } };
+
+let canal = ler("canal", "").trim();
+let vozLigada = ler("voz", "1") === "1";
+let fonte = null, vistos = new Set();
+let estadoRobo = "parado", nivel = 0;
+
+// ---------------- robozinho (o mesmo desenho do PC)
+const cv = $("robo"), g = cv.getContext("2d");
+let t = 0, piscar = 0, proxPiscada = 2.5;
+function rr(x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function desenhar() {
+  t += 1 / 60;
+  if (t > proxPiscada) { const f = (t - proxPiscada) / .18; piscar = f < 1 ? 1 - Math.abs(1 - 2 * f) : 0; if (f >= 1) proxPiscada = t + 2.5 + Math.random() * 3; }
+  if (estadoRobo === "falando") nivel = .25 + .6 * Math.abs(Math.sin(t * 9.1)) * Math.abs(Math.sin(t * 3.3 + 1)); else nivel *= .85;
+  const L = cv.width, cx = L / 2, cy = L / 2 + L * .04 + Math.sin(t * 1.6) * L * .012;
+  g.clearRect(0, 0, L, L);
+  const ativo = estadoRobo !== "parado";
+  const aura = g.createRadialGradient(cx, cy, 0, cx, cy, L * .5);
+  aura.addColorStop(0, `rgba(30,144,255,${ativo ? .45 : .22})`); aura.addColorStop(1, "rgba(30,144,255,0)");
+  g.fillStyle = aura; g.fillRect(0, 0, L, L);
+  const w = L * .56, h = L * .46, topo = cy - h / 2;
+  g.strokeStyle = "#5aa9ff"; g.lineWidth = L * .012; g.beginPath(); g.moveTo(cx, topo); g.lineTo(cx, topo - L * .09); g.stroke();
+  const luz = .5 + .5 * Math.sin(t * (ativo ? 6 : 2));
+  const bola = g.createRadialGradient(cx, topo - L * .1, 0, cx, topo - L * .1, L * .05);
+  bola.addColorStop(0, "#c8ebff"); bola.addColorStop(.5, `rgba(30,144,255,${.6 + .4 * luz})`); bola.addColorStop(1, "rgba(30,144,255,0)");
+  g.fillStyle = bola; g.beginPath(); g.arc(cx, topo - L * .1, L * .05, 0, 7); g.fill();
+  g.fillStyle = "#0f3d7a"; for (const s of [-1, 1]) { rr(cx + s * (w / 2 + L * .02) - L * .03, cy - L * .07, L * .06, L * .14, L * .02); g.fill(); }
+  const corpo = g.createRadialGradient(cx - w * .2, cy - h * .35, 0, cx - w * .2, cy - h * .35, w);
+  corpo.addColorStop(0, "#3f8fe8"); corpo.addColorStop(1, "#0b2f66");
+  g.fillStyle = corpo; g.strokeStyle = "#7cc4ff"; g.lineWidth = L * .008; rr(cx - w / 2, cy - h / 2, w, h, L * .12); g.fill(); g.stroke();
+  const tx = cx - w / 2 + w * .1, ty = cy - h / 2 + h * .14, tw = w * .8, th = h * .72;
+  g.fillStyle = "#020a1a"; rr(tx, ty, tw, th, L * .08); g.fill();
+  const cor = "rgba(120,210,255,.95)", ey = ty + th * .42, ex = tw * .22, ow = L * .075, oh = L * .1;
+  if (estadoRobo === "pensando") {
+    g.strokeStyle = cor; g.lineWidth = L * .016; g.lineCap = "round";
+    for (const s of [-1, 1]) { g.beginPath(); const a = t * 6 * s; g.arc(cx + s * ex, ey, ow * .6, a, a + 4.2); g.stroke(); }
+  } else {
+    const fechado = Math.max(piscar, estadoRobo === "parado" ? .45 : 0), alt = Math.max(oh * (1 - fechado), L * .012);
+    const olhar = estadoRobo === "ouvindo" ? Math.sin(t * .7) * L * .018 : 0;
+    for (const s of [-1, 1]) {
+      const ox = cx + s * ex + olhar; g.fillStyle = cor; rr(ox - ow / 2, ey - alt / 2, ow, alt, ow * .45); g.fill();
+      if (alt > oh * .5) { g.fillStyle = "rgba(255,255,255,.8)"; g.beginPath(); g.arc(ox + ow * .15, ey - alt * .22, ow * .13, 0, 7); g.fill(); }
+    }
+  }
+  const my = ty + th * .78, bw = tw * .26;
+  g.strokeStyle = cor; g.fillStyle = cor; g.lineWidth = L * .012; g.lineCap = "round";
+  if (estadoRobo === "falando") { const ab = L * (.012 + .05 * nivel); rr(cx - bw / 2, my - ab / 2, bw, ab, ab / 2); g.fill(); }
+  else if (estadoRobo === "ouvindo") { g.beginPath(); g.arc(cx, my, L * .018, 0, 7); g.stroke(); }
+  else { g.beginPath(); g.ellipse(cx, my - bw * .1, bw / 2, bw * .25, 0, .35, Math.PI - .35); g.stroke(); }
+  requestAnimationFrame(desenhar);
+}
+requestAnimationFrame(desenhar);
+
+// ---------------- chat
+function adicionar(texto, quem) {
+  const d = document.createElement("div"); d.className = "msg " + quem; d.textContent = texto;
+  $("chat").appendChild(d); $("chat").scrollTop = 1e9;
+}
+function setEstado(txt) { $("estado").textContent = txt; }
+
+function falar(texto) {
+  if (!vozLigada || !("speechSynthesis" in window)) { estadoRobo = "parado"; return; }
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(texto);
+  u.lang = "pt-BR"; u.rate = 1.05;
+  const v = speechSynthesis.getVoices().find(v => v.lang && v.lang.startsWith("pt-BR"));
+  if (v) u.voice = v;
+  u.onstart = () => estadoRobo = "falando";
+  u.onend = u.onerror = () => estadoRobo = "parado";
+  speechSynthesis.speak(u);
+}
+
+function chegou(msg) {
+  if (!msg || msg.event !== "message" || vistos.has(msg.id)) return;
+  vistos.add(msg.id);
+  const texto = (msg.message || "").trim(); if (!texto) return;
+  adicionar(texto, "ele");
+  $("confirma").style.display = /tem certeza|responde sim/i.test(texto) ? "flex" : "none";
+  falar(texto);
+}
+
+// ---------------- conexão com a ponte (ntfy)
+async function conectar() {
+  if (fonte) { fonte.close(); fonte = null; }
+  if (!canal) { setEstado("falta o código secreto"); $("config").style.display = "flex"; return; }
+  try {   // últimas respostas, pra não abrir vazio
+    const r = await fetch(`${SERVIDOR}/${canal}-resp/json?poll=1&since=30m`);
+    const linhas = (await r.text()).trim().split("\n").filter(Boolean).slice(-6);
+    for (const l of linhas) { try { const m = JSON.parse(l); if (m.event === "message") { vistos.add(m.id); adicionar(m.message, "ele"); } } catch (e) {} }
+  } catch (e) {}
+  fonte = new EventSource(`${SERVIDOR}/${canal}-resp/sse`);
+  fonte.onopen = () => setEstado("conectado no PC");
+  fonte.onmessage = ev => { try { chegou(JSON.parse(ev.data)); } catch (e) {} };
+  fonte.onerror = () => setEstado("reconectando...");
+}
+
+async function enviar(texto) {
+  texto = (texto || "").trim(); if (!texto) return;
+  if (!canal) { $("config").style.display = "flex"; return; }
+  adicionar(texto, "eu"); $("texto").value = ""; $("confirma").style.display = "none";
+  estadoRobo = "pensando";
+  try {
+    await fetch(`${SERVIDOR}/${canal}-pc`, { method: "POST", body: texto });
+    setTimeout(() => { if (estadoRobo === "pensando") estadoRobo = "parado"; }, 20000);
+  } catch (e) { estadoRobo = "parado"; adicionar("Não consegui mandar. Tá com internet?", "sis"); }
+}
+
+// ---------------- microfone (segura pra falar)
+const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, ouvido = "";
+function comecarOuvir() {
+  if (!Rec) { $("texto").focus(); adicionar("Toca no campo e usa o microfone do teclado pra ditar.", "sis"); return; }
+  speechSynthesis && speechSynthesis.cancel();
+  rec = new Rec(); rec.lang = "pt-BR"; rec.interimResults = true; rec.continuous = true; ouvido = "";
+  rec.onresult = e => { ouvido = Array.from(e.results).map(r => r[0].transcript).join(" "); $("texto").value = ouvido; };
+  rec.onerror = () => {};
+  rec.onend = () => { $("falar").classList.remove("ouvindo"); if (estadoRobo === "ouvindo") estadoRobo = "parado"; };
+  try { rec.start(); $("falar").classList.add("ouvindo"); estadoRobo = "ouvindo"; } catch (e) {}
+}
+function pararOuvir() {
+  if (!rec) return;
+  const r = rec; rec = null;
+  setTimeout(() => { try { r.stop(); } catch (e) {} enviar(ouvido || $("texto").value); }, 350);
+}
+$("falar").addEventListener("touchstart", e => { e.preventDefault(); destravarVoz(); comecarOuvir(); }, { passive: false });
+$("falar").addEventListener("touchend", e => { e.preventDefault(); pararOuvir(); });
+$("falar").addEventListener("mousedown", () => { destravarVoz(); comecarOuvir(); });
+$("falar").addEventListener("mouseup", pararOuvir);
+
+// o iPhone só deixa falar em voz alta depois de um toque na tela
+let vozDestravada = false;
+function destravarVoz() {
+  if (vozDestravada || !("speechSynthesis" in window)) return;
+  vozDestravada = true; const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u);
+}
+document.addEventListener("touchstart", destravarVoz, { once: true });
+
+$("enviar").onclick = () => { destravarVoz(); enviar($("texto").value); };
+$("texto").addEventListener("keydown", e => { if (e.key === "Enter") { destravarVoz(); enviar($("texto").value); } });
+$("sim").onclick = () => enviar("sim");
+$("nao").onclick = () => enviar("não");
+
+// ---------------- configurações
+$("abrirConfig").onclick = () => { $("canal").value = canal; $("vozLigada").checked = vozLigada; $("config").style.display = "flex"; };
+$("salvar").onclick = () => {
+  canal = $("canal").value.trim().replace(/^https?:\/\/ntfy\.sh\//, "").replace(/-(pc|resp)(\/.*)?$/, "");
+  vozLigada = $("vozLigada").checked;
+  guardar("canal", canal); guardar("voz", vozLigada ? "1" : "0");
+  $("config").style.display = "none"; destravarVoz(); conectar();
+};
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+conectar();
+</script>
+</body>
+</html>
